@@ -17,7 +17,7 @@ public class FourCC {
         int val = 0;
         for (int i = offset; i < offset+4; i++) {
             val <<= 8;
-            val |= array[i];
+            val |= array[i] & 0xff;
         }
         value = val;
     }
