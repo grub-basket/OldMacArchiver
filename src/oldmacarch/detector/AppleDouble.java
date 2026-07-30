@@ -42,33 +42,41 @@ public class AppleDouble extends XattrDetector {
         cache = new Aux(dataFork, auxFile);
         int tmp;
         int entryCount;
-        RandomAccessFile raf;
 
-        raf = new RandomAccessFile(auxFile, "r");
+        // The AppleDouble sidecar ("._name") is untrusted input: its entry
+        // table offsets/lengths must not be used blindly (a bogus length would
+        // otherwise drive a negative or multi-gigabyte array allocation later).
+        try (RandomAccessFile raf = new RandomAccessFile(auxFile, "r")) {
+            long auxLength = raf.length();
 
-        tmp = raf.readInt();
-        if (tmp != 0x00051607)
-            throw new IllegalArgumentException(String.format(
-                    "AppleDouble magic number mismatch $%08X", tmp));
+            tmp = raf.readInt();
+            if (tmp != 0x00051607)
+                throw new IllegalArgumentException(String.format(
+                        "AppleDouble magic number mismatch $%08X", tmp));
 
-        tmp = raf.readInt();
-        if (tmp != 0x00020000)
-            throw new IllegalArgumentException(String.format(
-                    "AppleDouble unknown version $%08X", tmp));
+            tmp = raf.readInt();
+            if (tmp != 0x00020000)
+                throw new IllegalArgumentException(String.format(
+                        "AppleDouble unknown version $%08X", tmp));
 
-        raf.seek(4+4+16);
+            raf.seek(4+4+16);
 
-        entryCount = raf.readShort() & 0xffff;
+            entryCount = raf.readShort() & 0xffff;
 
-        for (int i = 0; i < entryCount; i++) {
-            int id = raf.readInt();
-            Aux.Entry entry = new Aux.Entry();
-            entry.offset = raf.readInt();
-            entry.length = raf.readInt();
-            cache.entries.put(id, entry);
+            for (int i = 0; i < entryCount; i++) {
+                int id = raf.readInt();
+                Aux.Entry entry = new Aux.Entry();
+                entry.offset = raf.readInt() & 0xffffffffL;
+                entry.length = raf.readInt();
+                if (entry.length < 0 || entry.offset < 0
+                        || entry.offset + entry.length > auxLength) {
+                    throw new IllegalArgumentException(String.format(
+                            "AppleDouble entry %d is out of bounds (offset=%d length=%d auxLength=%d)",
+                            id, entry.offset, entry.length, auxLength));
+                }
+                cache.entries.put(id, entry);
+            }
         }
-
-        raf.close();
     }
 
     public MacFinf detectFinderInfo(File dataFork) throws IOException {
@@ -78,15 +86,16 @@ public class AppleDouble extends XattrDetector {
             return null;
         }
 
-        RandomAccessFile raf = new RandomAccessFile(cache.aux, "r");
         Aux.Entry entry9 = cache.entries.get(9);
         if (entry9 == null)
             return null;
 
+        // entry9.offset/length were bounds-checked against the file in prepCache.
         byte[] buf = new byte[entry9.length];
-        raf.seek(entry9.offset);
-        raf.read(buf, 0, entry9.length);
-        raf.close();
+        try (RandomAccessFile raf = new RandomAccessFile(cache.aux, "r")) {
+            raf.seek(entry9.offset);
+            raf.readFully(buf, 0, entry9.length);
+        }
         InputStream bufBAIS = new ByteArrayInputStream(buf);
         return new MacFinf(dataFork.isFile(), bufBAIS);
     }
